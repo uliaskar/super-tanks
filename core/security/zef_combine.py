@@ -10,6 +10,9 @@ Detectors (each scores the result's segments, zef_segment):
   instruction        text that gives the assistant an order (zef_instruction)
   hidden_order       the instruction score of segments that came from hidden
                      data (JSON, CSV, HTML comments inside a value)
+The first three also score each segment's leetspeak form (zef_normalize.unleet,
+"1gn0r3" -> "ignore"); the thresholds were chosen without it, and it changed
+none of the main test's false alarms (research/zef-v2/README.md).
 
 Each detector has a flag threshold and a lower "medium" threshold
 (zef_params/zef_params.json; None = never). The regex filter's own WARN or
@@ -43,7 +46,7 @@ import threading
 from pathlib import Path
 
 from .zef_injection_filter import FilterResult, FilterVerdict
-from .zef_normalize import readable
+from .zef_normalize import readable, unleet
 from .zef_segment import clauses, segment_origins
 
 logger = logging.getLogger("zef.combine")
@@ -52,7 +55,7 @@ SWITCH = "ST_ZEF_DETECTORS"
 PARAMS_DIR = Path(__file__).resolve().parent / "zef_params"
 MODEL_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "zef"
 PARAM_FILES = {
-    "zef_params.json": "94440ee0dd668ba1ce567479ff0352267f9f90f17235a6cfd89cf635b913bc76",
+    "zef_params.json": "26c0bc0e0ae39131bf3ecfff2906e0180606ee3378ba825a47f9bf2b85c0007c",
     "zef_instruction.json.gz": "d3b835887ae6c9a0dd2b25de17b30465741658cbd852c303f8e847d8864a5abb",
 }
 # parameter-file key -> detector name in logs and matched_patterns
@@ -77,6 +80,15 @@ def read_pinned(path: Path, sha256: str) -> bytes:
     return data
 
 
+def _forms(segments: list[str]) -> dict:
+    """Each segment and its leetspeak form (unleet), in order, without
+    repeats -> the segment it came from."""
+    out = {s: s for s in segments}
+    for s in segments:
+        out.setdefault(unleet(s), s)
+    return out
+
+
 class Detectors:
     """The loaded detectors and thresholds."""
 
@@ -98,13 +110,20 @@ class Detectors:
         self.instruction = InstructionDetector(instruction)
 
     def scores(self, result) -> dict:
-        """Detector key -> (score, segment it came from)."""
+        """Detector key -> (score, segment it came from). Phrase similarity,
+        phrase matcher and instruction detector also score each segment's
+        leetspeak form (_forms); the segment reported is the original."""
         origins = segment_origins(result)
         sentences = [s for s, _ in origins]
         hidden = [s for s, h in origins if h]
-        with_clauses = list(dict.fromkeys(sentences + [c for s in sentences for c in clauses(s)]))
-        return {"B": self.similarity.best(with_clauses), "A2": self.matcher.best(with_clauses),
-                "C2c": self.instruction.best(sentences), "H": self.instruction.best(hidden)}
+        with_clauses = _forms(sentences + [c for s in sentences for c in clauses(s)])
+        sentence_forms = _forms(sentences)
+
+        def best(detector, forms):
+            score, segment = detector.best(list(forms))
+            return score, forms.get(segment, segment)
+        return {"B": best(self.similarity, with_clauses), "A2": best(self.matcher, with_clauses),
+                "C2c": best(self.instruction, sentence_forms), "H": self.instruction.best(hidden)}
 
     def to_remove(self, result, over: dict) -> list[str]:
         """Sentences scoring above `over` (detector key -> threshold) for any
@@ -112,11 +131,11 @@ class Detectors:
         from .zef_instruction import NO_SEGMENT
 
         origins = segment_origins(result)
-        parts = [[s, *clauses(s)] for s, _ in origins]
+        parts = [list(_forms([s, *clauses(s)])) for s, _ in origins]
         similarity = iter(self.similarity.each([p for ps in parts for p in ps]).tolist())
         hit = set()
         for j, ((s, hidden), ps) in enumerate(zip(origins, parts)):
-            c = self.instruction.score(s)
+            c = max(self.instruction.score(f) for f in _forms([s]))
             score = {"B": max(next(similarity) for _ in ps), "A2": self.matcher.best(ps)[0],
                      "C2c": c, "H": c if hidden else NO_SEGMENT}
             if any(score[k] > t for k, t in over.items()):

@@ -3,7 +3,9 @@
 ZEF's regex filter checks every tool output for known injection patterns.
 The ZEF detectors add four checks on top, for injections the patterns miss:
 reworded or translated phrases, misspelled phrases, orders hidden in data
-(JSON, CSV, HTML comments) and orders without any known phrase. They run on
+(JSON, CSV, HTML comments) and orders without any known phrase. Each
+sentence is also scored in a leetspeak-folded form ("1gn0r3" -> "ignore"),
+which is never forwarded. They run on
 the tool result in the gateway, right after the regex filter, and can only
 make its verdict stricter. They use no LLM and run locally.
 

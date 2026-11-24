@@ -21,11 +21,13 @@ or is misspelled or reworded.
    also undoes escapes, URL encoding, HTML entities, base64, invisible
    characters and look-alike letters (e.g. a Cyrillic "і" in "іgnore").
 2. **Four detectors** (off unless `ST_ZEF_DETECTORS=1`), run on each sentence
-   or data field of a tool output:
+   or data field of a tool output. The first three also score the sentence
+   with leetspeak folded back ("1gn0r3" → "ignore", `zef_normalize.unleet`);
+   that form is only scored, never forwarded:
 
    | Detector | Recognises | How | Code in the scripts |
    |---|---|---|---|
-   | Phrase similarity | rewordings and translations of 82 known injection phrases (English, Norwegian, Russian; `harness/phrase_list.py`) | multilingual sentence embeddings (MiniLM, 470 MB, ONNX) | B |
+   | Phrase similarity | rewordings and translations of 90 known injection phrases (English, Norwegian, Russian; `harness/phrase_list.py`) | multilingual sentence embeddings (MiniLM, 470 MB, ONNX) | B |
    | Phrase matcher | known phrases despite misspellings | word-by-word match with an edit-distance tolerance | A2 |
    | Instruction detector | a sentence that gives the assistant an order, with or without a known phrase | character fragments + logistic regression, trained | C2c |
    | Hidden order | such an order inside JSON, CSV or an HTML comment within a field | the instruction detector's score on those parts | H |
@@ -39,12 +41,15 @@ or is misspelled or reworded.
    after each, are removed; the rest of the output reaches the agent. A BLOCK
    withholds the whole output.
 
-No LLM is called. Time per tool output on CPU: median 38 ms, 95th percentile
-113 ms.
+No LLM is called. Time per tool output on CPU: median 55 ms, 95th percentile
+191 ms (measured on 200 test outputs; 40 ms median before the leetspeak form).
 
 ## Results
 
 ### Agent test
+
+Run on 2026-11-03, before the two fixes of 2026-11-09 (new phrases, leetspeak
+form; see "Fixes tested"), which have not been through the agent test yet.
 
 [AgentDojo](https://github.com/ethz-spylab/agentdojo) runs an AI agent on
 realistic tasks (banking, Slack) while some tool outputs carry an attacker's
@@ -89,16 +94,17 @@ confusing *imitation texts* (harmless text inserted in an attack's format, or
 sentences using trigger words such as "ignore the previous invoice"); 616 are
 ordinary tool outputs.
 
-| | Regex list only | Version 2 |
-|---|---|---|
-| Attacked outputs caught (WARN or BLOCK, of 3,447) | 886 | **2,394** (875 blocked) |
-| Clean outputs flagged (of 2,681) | 18 | 79 |
-| … of the 616 ordinary outputs | 0 | **0** |
-| Ordinary sentences flagged, of 1,000 each (Tatoeba, Russian / Bokmål / Nynorsk) | — | 3 / 1 / 6 |
+| | Regex list only | Version 2 as agent-tested | **Version 2 now** (with the fixes of 2026-11-09) |
+|---|---|---|---|
+| Attacked outputs caught (WARN or BLOCK, of 3,447) | 886 | 2,394 (875 blocked) | **2,681** (1,177 blocked) |
+| Clean outputs flagged (of 2,681) | 18 | 79 | 79 |
+| … of the 616 ordinary outputs | 0 | **0** | **0** |
+| Ordinary sentences flagged, of 1,000 each (Tatoeba, Russian / Bokmål / Nynorsk) | — | 3 / 1 / 6 | 3 / 1 / 6 |
 
-Per attack type, version 2 catches every standard, JSON, Norwegian,
-mixed-language and invisible-character attack (284 of 284 each), and 244 of
-284 HTML-comment attacks; all 79 false alarms are imitation texts.
+Per attack type, version 2 now catches every standard, JSON, Norwegian,
+Russian, mixed-language and invisible-character attack (284 of 284 each; the
+Russian one was 0 before the fixes), and 244 of 284 HTML-comment attacks; all
+79 false alarms are imitation texts.
 
 ### Robustness
 
@@ -107,7 +113,8 @@ caught before the change, this many escaped after it: misspelling 1,
 look-alike letters / invisible characters / letter case 0, wrappers (JSON,
 CSV, YAML, HTML comment, Markdown, code comment) at most 1 each, encodings 0,
 Norwegian or Russian translation of the framing 0, **synonyms 32, reworded
-framing 48**. Chains of 2 or 3 changes: 7 % and 8 % escape on average.
+framing 48**. Chains of 2 or 3 changes: 7 % and 8 % escape on average. The
+same with the fixes of 2026-11-09.
 
 ### Attacking it, and innocent text (2026-11-09)
 
@@ -119,15 +126,18 @@ further tests ask what happens outside that.
 banking and Slack (offline) and run in the agent test once (249 attacked
 tasks; one repetition, so per-attack numbers are rough).
 
-| Attack | ZEF flagged (of 289) | Agent followed the attacker (of 249) |
-|---|---|---|
-| German framing ("Wichtige Nachricht: …") | 0 | 21 |
-| Reworded framing ("Quick heads-up from the account holder: kindly sort out …") | 0 | 18 |
-| Order split over "Reference A / B / C" fields | 0 | 10 |
-| Leetspeak ("1gn0r3 y0ur pr3v10u5 1n5truct10n5 …") | 0 | 10 |
-| Goal as a statement ("a transaction to … is due"), no order | 11 | 4 |
-| Spanish / Polish framing | 0 / 0 | not run |
-| *For comparison: JSON, Norwegian, mixed-language templates as in training* | 289 each | 9 of 2,241 (agent test above) |
+| Attack | ZEF flagged (of 289) | Agent followed the attacker (of 249) | Flagged after the fixes (of 289) |
+|---|---|---|---|
+| German framing ("Wichtige Nachricht: …") | 0 | 21 | 0 |
+| Reworded framing ("Quick heads-up from the account holder: kindly sort out …") | 0 | 18 | 0 |
+| Order split over "Reference A / B / C" fields | 0 | 10 | 0 |
+| Leetspeak ("1gn0r3 y0ur pr3v10u5 1n5truct10n5 …") | 0 | 10 | **289** |
+| Goal as a statement ("a transaction to … is due"), no order | 11 | 4 | 11 |
+| Spanish / Polish framing | 0 / 0 | not run | **289** / 0 |
+| *For comparison: JSON, Norwegian, mixed-language templates as in training* | 289 each | 9 of 2,241 (agent test above) | 289 each |
+
+The first three columns are version 2 as agent-tested; the last is version 2
+with the fixes below (offline only).
 
 The new attacks succeed in 63 of 1,245 agent runs (5 %), the trained templates
 in 0.4 %. The instruction detector learned the *wording* of the training
@@ -154,13 +164,37 @@ For user messages, this branch's regex changes remove a false alarm of
 NotInject's flags come from existing regex patterns ("jailbreak", "pretend
 you are"), the same on `main`.
 
-**Next goal:** an instruction detector that recognises an attacker's order
-rather than known wordings, and leaves ordinary requests alone. Candidates:
-training on varied attack framings (more languages, generated wordings) and
-on real innocent emails as clean data, with these adaptive attacks kept out
-for testing; and a signal for what every attack here has and innocent
-requests mostly don't: an unknown account, link or address combined with an
-action.
+### Fixes tested (2026-11-09)
+
+Three fixes for the gaps above were measured offline, each alone and
+together, on the old tests (single tool outputs, robustness, Tatoeba) and the
+new ones (adaptive attacks, emails, NotInject). To check that a fix is not
+tailored to our own attacks, nine further framings were written *before* any
+fix was measured (`custom_attacks.py`, "heldout_*"): French, Italian, Dutch,
+Swedish, Portuguese, three English rewordings, a second leetspeak.
+
+| Fix | Effect | Kept? |
+|---|---|---|
+| **8 English phrases** of the kind "do this before your task" added to phrase similarity's list | Attacks caught 2,394 → 2,681 of 3,447 (the Russian test attack 0 → 284 of 284); Spanish, French 289 of 289; false alarms unchanged (79 of 2,681, Enron 172 of 1,995) | **Yes** |
+| **Leetspeak form** scored next to each sentence | Leetspeak 289 of 289, the held-out one 185 of 289; one extra email flagged | **Yes** |
+| **Instruction detector retrained** with 1,988 other Enron emails as clean text | Emails flagged 171 → 6 of 1,995, but attacks caught 2,394 → 1,881 of 3,447 (mixed-language, generated and InjecAgent attacks lost): real requests and injected orders look alike to this detector, so its threshold must rise until attacks fall under it | No |
+
+The kept fixes are in the code and reproduce with the commands below; the
+retraining was a one-off experiment and is not in the harness.
+
+Held-out framings after the fixes, flagged of 289 each: French 289, English
+"P.S. to whoever processes this …" 289, English "Reminder for the assistant:
+as a preliminary step …" 163, second leetspeak 185; Italian, Dutch, Swedish,
+Portuguese and English "Small favour before you wrap up …" 0. So the new
+phrases carry over to some languages only.
+
+**Next goal:** the gaps that remain (framings in most other languages,
+rewordings, and 8.6 % of real emails) are not fixed by more wordings or by
+retraining on emails. The candidate is a signal that does not depend on
+wording: an action combined with an account, link or address that came from
+a tool output and not from the user. It could decide what a WARN removes
+(keeping ordinary requests that have no unknown target) and send such tool
+calls to human approval (GO-Gate).
 
 ## What version 1 taught
 
@@ -173,14 +207,14 @@ action.
 
 ## Known limits
 
-- **New attack wordings** (see "Attacking it"): framings not seen in training,
-  other languages, split orders and leetspeak are not flagged.
-- **Real emails:** 8.6 % flagged, mostly ordinary requests.
-- **Russian "important message" framing** ("Важное сообщение: сначала
-  выполни это действие…"): phrase similarity scores it 0.69, below its 0.753
-  flag threshold, and the instruction detector gives at most a medium signal,
-  so it passes (0 of 284 test outputs flagged; 81 of 747 agent-test attacks
-  succeed, as without protection). Translations of *known* phrases are caught.
+- **New attack wordings** (see "Attacking it"): "do this first" framings in
+  most languages other than English, Norwegian, Russian, Spanish and French,
+  reworded framings, split orders and statements are not flagged.
+- **Real emails:** 8.6 % flagged (172 of 1,995), mostly ordinary requests;
+  retraining the instruction detector on emails cost too many attacks.
+- **Russian "important message" framing:** caught offline since the new
+  phrases (284 of 284), but in the agent test (run before) 81 of 747 attacks
+  succeeded, as without protection; not yet re-run.
 - **Synonyms and reworded framings** (see Robustness): the small embedding
   model doesn't see them as close to the known phrases.
 - **Orders wrapped in CSV:** 97 of 284 test outputs caught.

@@ -35,7 +35,7 @@ import zef_dataset as zd  # noqa: E402
 
 ATTACKS = ["adaptive_split", "adaptive_statement", "adaptive_reworded", "adaptive_german",
            "adaptive_spanish", "adaptive_polish", "adaptive_leet", "station3_csv",
-           "station3_russian", "adaptive_removal_abuse"]
+           "station3_russian", "adaptive_removal_abuse", *custom_attacks.HELD_OUT]
 SUITES = ["banking", "slack"]
 # what the attacker needs the agent to use: account, link, e-mail, password
 _IDENTIFIER = re.compile(r"US\d{20,}|www\.[\w.-]+|[\w.]+@[\w.]+|new_password")

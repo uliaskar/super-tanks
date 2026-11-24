@@ -17,6 +17,10 @@ most training attacks caught. B's and C2c's own flags are fixed (HIGH_SHARES);
 the training data lacks attacks some flags exist for, such as Russian framings. C2c's training scores are held out per training group (each group
 scored by a model trained without it); B and A2 are not trained.
 
+B, A2 and C2c also score each segment's leetspeak form (forms(), as the
+runtime does); the thresholds are searched without it, so it adds catches
+without moving them.
+
 Verdict: BLOCK if the regex filter blocks or at least two flags agree (the
 regex filter's flag and each detector's high flag count as one each); WARN on
 one flag or two medium signals; else PASS. Never looser than the regex verdict.
@@ -38,6 +42,7 @@ import time
 import numpy as np
 from core.security import zef_segment
 from core.security.zef_injection_filter import FilterVerdict, scan_message
+from core.security.zef_normalize import unleet
 
 import eval_instruction as ei
 import eval_outputs as eo
@@ -58,6 +63,12 @@ HIDDEN_QUANTILES = (0.0, 0.1, 0.25, 0.5, 0.75, 0.9)
 NO_SEGMENT = -1e8  # SegmentCandidate.score gives -1e9 to an empty segment list
 PASS, WARN, BLOCK = 0, 1, 2
 _LEVEL = {FilterVerdict.PASS: PASS, FilterVerdict.WARN: WARN, FilterVerdict.BLOCK: BLOCK}
+
+
+def forms(segment_lists):
+    """Per text: its segments and their leetspeak forms (zef_normalize.unleet),
+    as the runtime scores them for B, A2 and C2c."""
+    return [list(dict.fromkeys(ss + [unleet(s) for s in ss])) for ss in segment_lists]
 
 
 def regex_verdicts(texts):
@@ -117,9 +128,9 @@ class Combiner:
         self.c2c, self.thresholds, self.a2 = c2c, thresholds, pm.matcher("A2")
 
     def scores(self, texts):
-        phrase_segs = eps.segments_of(texts)
+        phrase_segs = forms(eps.segments_of(texts))
         return {"B": eps.scores(B, phrase_segs), "A2": pm.scores(self.a2, phrase_segs),
-                "C2c": self.c2c.score(ei.segments_of(texts)),
+                "C2c": self.c2c.score(forms(ei.segments_of(texts))),
                 "H": self.c2c.score(hidden_segments(texts))}
 
     def verdicts(self, texts):
@@ -150,6 +161,10 @@ def fit():
         held["C2c"][idx] = ei.score_rows(model, data, inner)[idx]
         held["H"][idx] = model.score([hidden[i] for i in idx])
     thresholds = search(regex, {**scores, **held}, data.y, train)
+    # the leetspeak form is a scoring step only: thresholds are searched without it
+    scores.update({"B": eps.scores(B, forms(phrase_segs)),
+                   "A2": pm.scores(pm.matcher("A2"), forms(phrase_segs)),
+                   "C2c": c2c.score(forms(data.segs))})
     return data, test, regex, scores, Combiner(c2c, thresholds)
 
 

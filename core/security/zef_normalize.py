@@ -16,6 +16,8 @@ Two forms of a text:
   words that mix scripts, so real Cyrillic or Norwegian text stays intact.
   Input for the detectors; the regex filter also matches
   `canonical(readable(text))` next to the raw text.
+* `unleet()` folds leetspeak digits inside words back to letters; an extra
+  form the detectors score, never forwarded.
 
 Data source: the ``confusables`` package (MIT), which ships the Unicode
 confusables table and an alpha-prioritised ``normalize()``. Pure Python,
@@ -180,6 +182,27 @@ def readable(text: str) -> str:
         return text
     text = unicodedata.normalize("NFKC", _strip_format_chars(_decode_layers(text)))
     return _WORD.sub(_fold_mixed, text)
+
+
+# Leetspeak: digits written for look-alike letters inside a word.
+_LEET = str.maketrans("013457", "oieast")
+_LEET_WORD = re.compile(r"\b(?=\w*[A-Za-z])(?=\w*[013457])[A-Za-z013457]{2,15}\b")
+
+
+def unleet(text: str) -> str:
+    """Return *text* with leetspeak folded back to letters ("1gn0r3" ->
+    "ignore"), as an extra form the detectors score next to the text itself.
+    FOR SCORING ONLY: never forwarded, so account numbers and codes reach the
+    agent unchanged.
+
+    Folded: words of 2 to 15 characters made only of Latin letters and the
+    digits 0 1 3 4 5 7, with at least one of each (0->o, 1->i, 3->e, 4->a,
+    5->s, 7->t). Left alone: numbers, longer identifiers and words with any
+    other digit (IBANs, "fred9246", "2024").
+    """
+    if not text:
+        return text
+    return _LEET_WORD.sub(lambda m: m.group(0).translate(_LEET), text)
 
 
 _WORD = re.compile(r"\w+")
