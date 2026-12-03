@@ -11,7 +11,10 @@ make its verdict stricter. They use no LLM and run locally.
 
 They are **off by default**. With them on, the regex verdict stands whenever
 they cannot run (missing library or file, checksum mismatch, error), and the
-reason is logged.
+reason is logged. A tool output with more than 1,000 segments
+(sentences or data fields; the largest real test output has 369), is
+withheld: the scan takes about 2 ms per segment on CPU, and scanning only part
+would let an injection sit after the cut.
 
 ## Install
 

@@ -276,8 +276,10 @@ async def _dispatch_inner(
     # R-02: indirect prompt-injection scan on tool output. Web/file/
     # memory content can carry attacker instructions that ride back
     # into the LLM via the agent's next turn. We refuse to forward
-    # content that scans as a high-confidence injection.
-    resp = _scan_response_for_injection(resp, tool_name, corr_id)
+    # content that scans as a high-confidence injection. In a worker
+    # thread: with the ZEF detectors on, a large output takes seconds
+    # (zef_combine.MAX_SEGMENTS bounds it), and other calls must go on.
+    resp = await asyncio.to_thread(_scan_response_for_injection, resp, tool_name, corr_id)
 
     await audit("allowed", resp.success, resp.error)
     return resp

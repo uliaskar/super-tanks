@@ -44,7 +44,8 @@ Switch: ST_ZEF_DETECTORS=1 (off by default). Files: zef_params/ (in the
 repository) and data/zef/ (scripts/zef_fetch_model.py), each checked against
 the SHA-256 pinned here or in zef_phrase_similarity. If the switch is off, a
 file is missing or does not match, a library is missing, or a detector
-fails, the regex verdict stands and the reason is logged.
+fails, the regex verdict stands and the reason is logged. A tool output with
+more than MAX_SEGMENTS segments is withheld (BLOCK) unscanned.
 """
 
 import copy
@@ -77,6 +78,14 @@ NAMES = {"B": "phrase_similarity", "A2": "phrase_match", "C2c": "instruction", "
 REMOVED = "[removed by ZEF: suspected injected instruction]"
 # in matched_patterns when a BLOCK was turned into a removal
 REMOVED_AFTER_BLOCK = "zef:removed_after_block"
+# in matched_patterns when an output is withheld because it could not be scanned
+TOO_LARGE = "zef:too_large"
+# Most segments one tool output may have. The detectors take about 2 ms per
+# segment and clause on CPU, so 1,000 segments is about 5 s (in the gateway's
+# worker thread). The largest of 22,600 test outputs has 369 (AgentDojo).
+# Larger outputs are withheld: scanning only part would let an attacker put
+# the injection after the cut.
+MAX_SEGMENTS = 1000
 
 _RANK = {FilterVerdict.PASS: 0, FilterVerdict.WARN: 1, FilterVerdict.BLOCK: 2}
 _lock = threading.Lock()
@@ -285,6 +294,11 @@ def _load():
         return _detectors
 
 
+def _withhold(regex: FilterResult, pattern: str, message: str) -> FilterResult:
+    return FilterResult(verdict=FilterVerdict.BLOCK, message=message,
+                        matched_patterns=list(regex.matched_patterns) + [pattern])
+
+
 def scan_tool_result(result, regex: FilterResult) -> FilterResult:
     """The regex result, made stricter if the detectors flag the tool result."""
     if not enabled():
@@ -293,6 +307,10 @@ def scan_tool_result(result, regex: FilterResult) -> FilterResult:
     if detectors is None:
         return regex
     try:
+        n = len(segment_origins(result))
+        if n > MAX_SEGMENTS:
+            logger.warning("[ZEF] tool output has %d segments, over %d: withheld", n, MAX_SEGMENTS)
+            return _withhold(regex, TOO_LARGE, f"ZEF: tool output too large to scan ({n} segments)")
         scores = detectors.scores(result)
     except Exception as e:  # a failing detector gives no flags
         logger.error("[ZEF] detectors failed, regex verdict stands: %s", e)
