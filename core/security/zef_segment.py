@@ -20,6 +20,9 @@ into harmless-looking pieces.
 * Text is passed through `readable()` (zef_normalize) and cut into sentences:
   at sentence-ending punctuation, blank lines and lines that start a list
   item or a `key:` field. A plain line break inside a paragraph is joined.
+  Consecutive pieces of fewer than SHORT_WORDS words are joined into one
+  segment (a lone one-word piece is dropped), so an order spread over short
+  pieces is still read whole.
 
 `segment_origins()` also says which segments came from hidden data: JSON, a
 Python literal or CSV inside a text value, or JSON objects and HTML comments
@@ -53,6 +56,7 @@ MAX_DEPTH = 3
 MAX_PARSE_CHARS = 100_000
 MAX_CLAUSE_WORDS = 40
 MAX_EMBEDDED_TRIES = 64
+SHORT_WORDS = 2
 
 _JSON = json.JSONDecoder()
 _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
@@ -166,10 +170,25 @@ def _text(text: str, key: str, depth: int, hidden: bool, out: list) -> None:
         for comment in _HTML_COMMENT.findall(plain):
             _text(comment, "comment", depth + 1, True, out)
     plain = _HTML_COMMENT.sub(" ", plain)
-    for sentence in _SENTENCE.split(plain):
-        words = sentence.split()
-        if len(words) >= 2:
-            out.append((f"{key}: {' '.join(words)}" if key else " ".join(words), hidden))
+    # Runs of short pieces (under SHORT_WORDS words each) are joined into one
+    # segment: an order cut into one- or two-word pieces by blank lines would
+    # otherwise be dropped or scored piece by piece. Only tokens with a letter
+    # or digit count as words (a lone "." or "-" is not one).
+    run: list[str] = []
+    for sentence in [*_SENTENCE.split(plain), None]:
+        words = sentence.split() if sentence is not None else []
+        if sentence is not None and 0 < _count(words) < SHORT_WORDS:
+            run += words
+            continue
+        for piece in (run, words):
+            if _count(piece) >= 2:
+                out.append((f"{key}: {' '.join(piece)}" if key else " ".join(piece), hidden))
+        run = []
+
+
+def _count(words: list[str]) -> int:
+    """Words with a letter or digit."""
+    return sum(any(c.isalnum() for c in w) for w in words)
 
 
 def _parse(text: str):
