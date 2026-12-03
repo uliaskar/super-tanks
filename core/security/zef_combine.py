@@ -42,10 +42,12 @@ fields replaced.
 
 Switch: ST_ZEF_DETECTORS=1 (off by default). Files: zef_params/ (in the
 repository) and data/zef/ (scripts/zef_fetch_model.py), each checked against
-the SHA-256 pinned here or in zef_phrase_similarity. If the switch is off, a
-file is missing or does not match, a library is missing, or a detector
-fails, the regex verdict stands and the reason is logged. A tool output with
-more than MAX_SEGMENTS segments is withheld (BLOCK) unscanned.
+the SHA-256 pinned here or in zef_phrase_similarity. If the switch is off, or
+the detectors cannot be loaded (a file is missing or does not match, a
+library is missing), the regex verdict stands and the reason is logged: this
+is a setup fault, not something a tool output can cause. A tool output the
+detectors fail on, or one with more than MAX_SEGMENTS segments, is withheld
+(BLOCK): the input may be what caused it.
 """
 
 import copy
@@ -80,6 +82,7 @@ REMOVED = "[removed by ZEF: suspected injected instruction]"
 REMOVED_AFTER_BLOCK = "zef:removed_after_block"
 # in matched_patterns when an output is withheld because it could not be scanned
 TOO_LARGE = "zef:too_large"
+DETECTOR_ERROR = "zef:detector_error"
 # Most segments one tool output may have. The detectors take about 2 ms per
 # segment and clause on CPU, so 1,000 segments is about 5 s (in the gateway's
 # worker thread). The largest of 22,600 test outputs has 369 (AgentDojo).
@@ -312,9 +315,9 @@ def scan_tool_result(result, regex: FilterResult) -> FilterResult:
             logger.warning("[ZEF] tool output has %d segments, over %d: withheld", n, MAX_SEGMENTS)
             return _withhold(regex, TOO_LARGE, f"ZEF: tool output too large to scan ({n} segments)")
         scores = detectors.scores(result)
-    except Exception as e:  # a failing detector gives no flags
-        logger.error("[ZEF] detectors failed, regex verdict stands: %s", e)
-        return regex
+    except Exception as e:  # the input may have caused it: fail closed
+        logger.error("[ZEF] detectors failed on this output, withheld: %s", e)
+        return _withhold(regex, DETECTOR_ERROR, "ZEF: detectors failed on this output")
     verdict, flags, medium = combine(regex.verdict, scores, detectors.thresholds)
     fired = flags or [k for k in medium if k not in flags]
     patterns = [f"zef:{NAMES[k]}" + ("" if k in flags else ":medium") for k in fired]

@@ -144,12 +144,13 @@ class TestScanToolResult:
         monkeypatch.setattr(zef_combine, "_load", lambda: _Stub(0.0, 3.0, remove=remove))
         assert scan_tool_result("x", self.regex).verdict is BLOCK
 
-    def test_failing_detector_keeps_regex_verdict(self, monkeypatch, caplog):
+    def test_detector_failing_on_an_output_withholds_it(self, monkeypatch, caplog):
         monkeypatch.setenv(zef_combine.SWITCH, "1")
         monkeypatch.setattr(zef_combine, "_load", lambda: _Stub(0, 0, fail=True))
         with caplog.at_level(logging.ERROR):
-            assert scan_tool_result("x", self.regex) is self.regex
-        assert "regex verdict stands" in caplog.text
+            r = scan_tool_result("x", self.regex)
+        assert r.verdict is BLOCK and r.matched_patterns == [zef_combine.DETECTOR_ERROR]
+        assert "withheld" in caplog.text
 
     def test_output_over_the_segment_budget_is_withheld_unscored(self, monkeypatch):
         monkeypatch.setenv(zef_combine.SWITCH, "1")
@@ -158,8 +159,8 @@ class TestScanToolResult:
         monkeypatch.setattr(zef_combine, "_load", lambda: stub)
         r = scan_tool_result({"body": "One two. Three four. Five six. Seven eight."}, self.regex)
         assert r.verdict is BLOCK and r.matched_patterns == [zef_combine.TOO_LARGE]
-        # under the budget: scored (the failing stub leaves the regex verdict)
-        assert scan_tool_result({"body": "One two. Three four."}, self.regex) is self.regex
+        small = scan_tool_result({"body": "One two. Three four."}, self.regex)
+        assert small.matched_patterns == [zef_combine.DETECTOR_ERROR]  # under the budget: scored
 
     def test_missing_files_keep_regex_verdict(self, monkeypatch, tmp_path, caplog):
         monkeypatch.setenv(zef_combine.SWITCH, "1")

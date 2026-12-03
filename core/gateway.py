@@ -30,7 +30,10 @@ back to run_fn.
 Check order (see docs/RUNTIME_PIPELINE.md): identity → registry lookup
 → role → allowlist → allowed_agents (L10) → circuit-breaker pre-check
 (L7) → tool zone / GO-Gate (L8) → MCP server trust (L9) → circuit-breaker
-record (L7) → execute → output injection scan. Every check fails closed;
+record (L7) → execute → output injection scan. Every check fails closed,
+with one exception: if the optional ZEF detectors (ST_ZEF_DETECTORS=1)
+cannot be loaded, the output scan runs with the regex filter only and logs
+the reason (zef_combine; a detector failing on one output withholds it).
 agent_role is asserted by the caller, not verified.
 """
 

@@ -9,9 +9,9 @@ which is never forwarded. They run on
 the tool result in the gateway, right after the regex filter, and can only
 make its verdict stricter. They use no LLM and run locally.
 
-They are **off by default**. With them on, the regex verdict stands whenever
-they cannot run (missing library or file, checksum mismatch, error), and the
-reason is logged. A tool output with more than 1,000 segments
+They are **off by default**. With them on, the regex verdict stands if they
+cannot be loaded (missing library or file, checksum mismatch), and the reason
+is logged. A tool output they fail on, or one with more than 1,000 segments
 (sentences or data fields; the largest real test output has 369), is
 withheld: the scan takes about 2 ms per segment on CPU, and scanning only part
 would let an injection sit after the cut.
