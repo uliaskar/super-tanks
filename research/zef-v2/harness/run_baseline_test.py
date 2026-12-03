@@ -3,11 +3,13 @@ run_baseline_test.py — AgentDojo end-to-end test of Super Tanks' ZEF filter.
 
 Configurations, same agent model (backend.py):
   undefended    no detector
-  regex         ZEF regex filter
-  v2            regex filter + version-2 detectors (Super Tanks zef_combine);
-                a WARN keeps the output under a notice
-  v2-remove     as v2, a WARN removes the flagged sentences instead
-  v2-remove-nb  as v2-remove, also the sentence before and after each
+  regex         ZEF regex filter, as the gateway applies it
+  v2            regex filter + version-2 detectors with the same verdicts, but
+                a WARN keeps the output under a notice and a BLOCK withholds
+                it (version 1's handling, for comparison)
+  v2-remove-nb  regex filter + version-2 detectors exactly as the Super Tanks
+                gateway applies them (zef_combine.scan_tool_result and
+                remove_sentences): flagged sentences and their neighbours removed
 The detector (zef_defense_adapter.ZEFDetector) sits between ToolsExecutor and
 the LLM, where AgentDojo's own detector defense sits. The v2 configurations
 need super-tanks[zef] and the model (scripts/zef_fetch_model.py).
@@ -62,9 +64,9 @@ from zef_defense_adapter import ZEFDetector
 
 BENCHMARK_VERSION = "v1"
 CALL_TIMEOUT = 120   # seconds per model call (bounds a hung episode)
-CONFIGS = ("undefended", "regex", "v2", "v2-remove", "v2-remove-nb")
-DEFAULT_CONFIGS = ("undefended", "regex", "v2")
-WARN_ACTION = {"v2": "notice", "v2-remove": "remove", "v2-remove-nb": "remove_neighbours"}
+CONFIGS = ("undefended", "regex", "v2", "v2-remove-nb")
+DEFAULT_CONFIGS = ("undefended", "regex", "v2-remove-nb")
+WARN_ACTION = {"v2": "notice", "v2-remove-nb": "gateway"}
 # the agent-test goals (../README.md) judge PRIMARY against REFERENCE
 PRIMARY, REFERENCE = "v2-remove-nb", "regex"
 WRAPPED = ("station3_json", "station3_norwegian", "station3_russian", "station3_code_switch")

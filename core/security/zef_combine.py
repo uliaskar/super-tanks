@@ -302,13 +302,16 @@ def _withhold(regex: FilterResult, pattern: str, message: str) -> FilterResult:
                         matched_patterns=list(regex.matched_patterns) + [pattern])
 
 
-def scan_tool_result(result, regex: FilterResult) -> FilterResult:
-    """The regex result, made stricter if the detectors flag the tool result."""
-    if not enabled():
-        return regex
-    detectors = _load()
+def scan_tool_result(result, regex: FilterResult, detectors: Detectors | None = None) -> FilterResult:
+    """The regex result, made stricter if the detectors flag the tool result.
+    `detectors`: use these instead of the switch and the loaded ones (the
+    research harness passes its own; the gateway does not)."""
     if detectors is None:
-        return regex
+        if not enabled():
+            return regex
+        detectors = _load()
+        if detectors is None:
+            return regex
     try:
         n = len(segment_origins(result))
         if n > MAX_SEGMENTS:
