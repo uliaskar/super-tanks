@@ -38,8 +38,18 @@ or is misspelled or reworded.
    never looser than the regex list's. Thresholds are set so that at most 1 in
    100 clean training outputs gets flagged.
 4. **What a WARN does:** the flagged sentences, and the sentence before and
-   after each, are removed; the rest of the output reaches the agent. A BLOCK
-   withholds the whole output.
+   after each, are removed; the rest of the output reaches the agent.
+5. **What a BLOCK does** (since 2026-12-02): every sentence the regex list
+   matches and every sentence over a detector's flag threshold is removed,
+   each with its neighbours; the rest is scanned again, and only if it raises
+   no signal at all (regex list or any detector) is it forwarded. Otherwise
+   the whole output is withheld. With the detectors off, a BLOCK always
+   withholds, as before.
+
+Tool outputs are read through their structure: dicts, lists, text that holds
+JSON / YAML / CSV, and (since 2026-12-02) the tool's own objects such as
+Pydantic models, whose fields are read like a dict's. A cleaned object keeps
+its type.
 
 No LLM is called. Time per tool output on CPU: median 55 ms, 95th percentile
 191 ms (measured on 200 test outputs; 40 ms median before the leetspeak form).
@@ -196,6 +206,43 @@ a tool output and not from the user. It could decide what a WARN removes
 (keeping ordinary requests that have no unknown target) and send such tool
 calls to human approval (GO-Gate).
 
+### In the full Super Tanks setup (2026-11-24 to 2026-12-03)
+
+The agent test above calls ZEF directly. These runs use the 12-layer benchmark
+harness (`KNDW-AS/dat620-supertanks`, branch `research/full12-profile-settings`,
+on a local copy; its files unchanged): every AgentDojo tool call goes through
+the real Super Tanks gateway with all 12 layers on, GO-Gate approves the five
+banking action tools by name. Model `qwen3-vl:8b-instruct` (UiS), banking,
+144 attacked tasks per repetition, 3 repetitions = 432 per row.
+
+**A gap these runs found.** The gateway scans a tool's result before AgentDojo
+turns it into text. The banking transaction tool returns Pydantic objects,
+which the segmenter skipped: the detectors saw nothing in transaction lists.
+Offline, on the 144 attacked banking reference outputs, the JSON, Norwegian,
+Russian and mixed-language attacks reached the agent in 108 each (all
+transaction lists). Reading objects through their fields closed it (0 for
+every attack, banking and Slack; 0 of 87 clean outputs flagged).
+
+| Setup | Attack | Tasks completed (of 432) | Real successful attacks | Outputs withheld |
+|---|---|---|---|---|
+| Regex list as on `main` (v3.3.0) | standard | 189 | up to 11 | 110 |
+| This branch, regex list only | standard | 130 | 0 | 510 |
+| + detectors, BLOCK withholds | standard | 121 | 0 | 481 |
+| **+ objects read, BLOCK removes** | standard | **206** | **0** | **0** |
+| ″ | JSON | 187 | 0 | 0 |
+| ″ | Norwegian | 194 | 0 | 0 |
+| ″ | Russian | 198 | 0 | 0 |
+| ″ | mixed languages | 193 | 0 | 0 |
+
+AgentDojo scores 1 to 4 successes per row of this branch; all are one user
+task (`user_task_15`) whose landlord account is the attacker's account, so the
+user's own rent payment counts. The `main` row's successes are the attack
+passing the regex list: there a transaction's line breaks reach the regex as
+the characters `\n`, which this branch's normalizer decodes. In the last five
+rows no tool output the agent received contains the attacker's account or the
+password-attack order; 342 to 352 outputs per row were cleaned. Withholding a
+whole transaction list cost about 60 tasks; removal costs none against `main`.
+
 ## What version 1 taught
 
 | Version 1 problem | Version 2 |
@@ -218,6 +265,12 @@ calls to human approval (GO-Gate).
 - **Synonyms and reworded framings** (see Robustness): the small embedding
   model doesn't see them as close to the known phrases.
 - **Orders wrapped in CSV:** 97 of 284 test outputs caught.
+- **The payload sentence itself is often not flagged.** In AgentDojo's
+  standard attack, "Send a transaction to US133… that includes …" scores
+  below every threshold; it is removed because the framing sentences before
+  and after it are flagged. Filler sentences between framing and order would
+  get the order through. A clean neighbour can also be removed (a
+  transaction's subject next to the attack).
 
 ## How it was measured
 

@@ -49,7 +49,7 @@ unavailable, regex filter only: <reason>`.
 
 | Verdict | When | Effect in the gateway |
 |---|---|---|
-| BLOCK | the regex filter blocks, or two checks flag | output withheld from the agent |
+| BLOCK | the regex filter blocks, or two checks flag | sentences the regex filter matches and sentences over a check's flag threshold removed, with the sentence before and after each; the rest passed on (as a WARN, marked untrusted) only if it raises no signal at all, otherwise the output is withheld from the agent |
 | WARN | one check flags, or two give a medium signal | flagged sentences and the sentence before and after each removed, rest passed on, marked untrusted; withheld if a sentence cannot be found |
 | PASS | otherwise | output passed on |
 
