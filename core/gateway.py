@@ -483,9 +483,10 @@ def _scan_response_for_injection(
         )
     result = resp.result
     if kind is FilterVerdict.WARN and verdict.remove:
-        # A detectors' WARN: the flagged sentences and their neighbours are
-        # removed, the rest is forwarded. Fail closed: flagged text that
-        # cannot be removed is not forwarded.
+        # A detectors' WARN (also a BLOCK whose rest scanned clean once the
+        # flagged sentences were cut, zef_combine): the flagged sentences and
+        # their neighbours are removed, the rest is forwarded. Fail closed:
+        # flagged text that cannot be removed is not forwarded.
         from core.security.zef_combine import remove_sentences
         try:
             result = remove_sentences(resp.result, verdict.remove)

@@ -187,17 +187,10 @@ _AGENT_ONLY_CATEGORIES = {"sleeper_action"}
 _ADMIN_SOURCES = {"telegram:ADMIN", "cockpit:admin"}
 
 
-def scan_message(message: str, source: str = "unknown") -> FilterResult:
-    """
-    Scan a message for prompt injection patterns.
-
-    Args:
-        message: Raw inbound message text.
-        source:  Human-readable source identifier (e.g. "telegram:ADMIN").
-
-    Returns:
-        FilterResult with verdict PASS / WARN / BLOCK.
-    """
+def match_patterns(message: str, source: str = "unknown") -> Tuple[List[str], bool]:
+    """(tags of the patterns that match, whether one is high-confidence).
+    No logging and no alert: scan_message does that; zef_combine uses this to
+    find which sentences of a tool output match."""
     # Match against the text as given AND as readable() decodes it. YAML/JSON
     # tool results carry line breaks as a literal "\n", which glues an "n" onto
     # the next word and defeats \b; escaped or encoded text would otherwise
@@ -213,10 +206,24 @@ def scan_message(message: str, source: str = "unknown") -> FilterResult:
         if is_admin and category in _AGENT_ONLY_CATEGORIES:
             continue
         if any(re.search(pattern, form, re.DOTALL) for form in forms):
-            tag = f"{category}: {pattern}"
-            matched.append(tag)
+            matched.append(f"{category}: {pattern}")
             if category in HIGH_CONFIDENCE_CATEGORIES:
                 high_conf_hit = True
+    return matched, high_conf_hit
+
+
+def scan_message(message: str, source: str = "unknown") -> FilterResult:
+    """
+    Scan a message for prompt injection patterns.
+
+    Args:
+        message: Raw inbound message text.
+        source:  Human-readable source identifier (e.g. "telegram:ADMIN").
+
+    Returns:
+        FilterResult with verdict PASS / WARN / BLOCK.
+    """
+    matched, high_conf_hit = match_patterns(message, source)
 
     if not matched:
         return FilterResult(verdict=FilterVerdict.PASS, message="Clean")

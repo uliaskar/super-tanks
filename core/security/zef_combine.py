@@ -28,6 +28,18 @@ the gateway removes them (remove_sentences) and forwards the rest. Chosen in
 the agent test (research/zef-v2/README.md): with the same verdicts, a notice above the output
 left 116 of 2,241 wrapped attacks successful, removal 9.
 
+A BLOCK (from the regex filter or from two detectors) is first tried as a
+removal too: every sentence a regex pattern matches and every sentence over a
+detector's flag threshold is listed in `remove`, with its neighbours, and the
+verdict becomes WARN with REMOVED_AFTER_BLOCK in matched_patterns, but only if
+the rest then raises no signal at all, from the regex filter or any detector.
+Otherwise the BLOCK stands and the whole output is withheld. A withheld
+transaction list cost about 60 of 432 completed tasks in a 12-layer AgentDojo
+banking run; with removal, 206 of 432 tasks completed and no attack text
+reached the agent (research/zef-v2). The tool's own objects
+(Pydantic models, dataclasses) keep their type, with only the cleaned text
+fields replaced.
+
 Switch: ST_ZEF_DETECTORS=1 (off by default). Files: zef_params/ (in the
 repository) and data/zef/ (scripts/zef_fetch_model.py), each checked against
 the SHA-256 pinned here or in zef_phrase_similarity. If the switch is off, a
@@ -35,6 +47,7 @@ file is missing or does not match, a library is missing, or a detector
 fails, the regex verdict stands and the reason is logged.
 """
 
+import copy
 import gzip
 import hashlib
 import json
@@ -45,9 +58,9 @@ import re
 import threading
 from pathlib import Path
 
-from .zef_injection_filter import FilterResult, FilterVerdict
+from .zef_injection_filter import FilterResult, FilterVerdict, match_patterns
 from .zef_normalize import readable, unleet
-from .zef_segment import clauses, segment_origins
+from .zef_segment import clauses, fields, segment_origins
 
 logger = logging.getLogger("zef.combine")
 
@@ -62,6 +75,8 @@ PARAM_FILES = {
 NAMES = {"B": "phrase_similarity", "A2": "phrase_match", "C2c": "instruction", "H": "hidden_order"}
 # put in place of a removed sentence
 REMOVED = "[removed by ZEF: suspected injected instruction]"
+# in matched_patterns when a BLOCK was turned into a removal
+REMOVED_AFTER_BLOCK = "zef:removed_after_block"
 
 _RANK = {FilterVerdict.PASS: 0, FilterVerdict.WARN: 1, FilterVerdict.BLOCK: 2}
 _lock = threading.Lock()
@@ -156,13 +171,41 @@ def _patterns(sentence: str) -> list:
 
 
 def _map_text(value, fn):
+    """The value with fn applied to every text value, same structure; an
+    object (zef_segment.fields) keeps its type, with only changed fields replaced."""
     if isinstance(value, str):
         return fn(value)
     if isinstance(value, dict):
         return {k: _map_text(v, fn) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return type(value)(_map_text(v, fn) for v in value)
-    return value
+    attrs = fields(value)
+    if attrs is None:
+        return value
+    changed = {}
+    for k, v in attrs.items():
+        new = _map_text(v, fn)
+        if new != v:
+            changed[k] = new
+    return _replace(value, changed) if changed else value
+
+
+def _replace(obj, changed: dict):
+    """A copy of obj with the given fields replaced, without validation (a
+    field holding REMOVED may no longer pass it)."""
+    if hasattr(obj, "model_copy"):  # Pydantic v2
+        return obj.model_copy(update=changed)
+    new = copy.copy(obj)
+    for k, v in changed.items():
+        object.__setattr__(new, k, v)  # also for frozen dataclasses
+    return new
+
+
+def _text_of(result) -> str:
+    """All text values of a result, joined, for a regex re-scan."""
+    parts = []
+    _map_text(result, lambda t: parts.append(t) or t)
+    return "\n".join(parts)
 
 
 def remove_sentences(result, sentences: list[str]):
@@ -189,6 +232,29 @@ def remove_sentences(result, sentences: list[str]):
         else:
             return None
     return result
+
+
+def _remove_after_block(detectors, result) -> list[str]:
+    """For a BLOCK: the sentences to remove so that the rest can be forwarded,
+    or [] if the result must be withheld. Removed: every sentence a regex
+    pattern matches and every sentence over a detector's flag threshold, each
+    with the sentence before and after. The rest must then pass both the regex
+    filter and the detectors with no signal at all (not even a WARN)."""
+    origins = segment_origins(result)
+    hit = set()
+    for j, (s, _) in enumerate(origins):
+        if match_patterns(s, "tool_output")[0]:
+            hit.update((j - 1, j, j + 1))
+    remove = [origins[j][0] for j in sorted(hit) if 0 <= j < len(origins)]
+    over = {k: t[0] for k, t in detectors.thresholds.items()}
+    remove += [s for s in detectors.to_remove(result, over) if s not in remove]
+    if not remove:
+        return []
+    cleaned = remove_sentences(result, remove)
+    if cleaned is None or match_patterns(_text_of(cleaned), "tool_output")[0]:
+        return []
+    again, _, _ = combine(FilterVerdict.PASS, detectors.scores(cleaned), detectors.thresholds)
+    return remove if again is FilterVerdict.PASS else []
 
 
 def combine(regex: FilterVerdict, scores: dict, thresholds: dict) -> tuple[FilterVerdict, list, list]:
@@ -232,11 +298,25 @@ def scan_tool_result(result, regex: FilterResult) -> FilterResult:
         logger.error("[ZEF] detectors failed, regex verdict stands: %s", e)
         return regex
     verdict, flags, medium = combine(regex.verdict, scores, detectors.thresholds)
-    if verdict is FilterVerdict.PASS or not (flags or medium):
-        return regex
     fired = flags or [k for k in medium if k not in flags]
     patterns = [f"zef:{NAMES[k]}" + ("" if k in flags else ":medium") for k in fired]
     segments = list(dict.fromkeys(scores[k][1] for k in fired if scores[k][1]))
+    if verdict is FilterVerdict.BLOCK:
+        try:
+            remove = _remove_after_block(detectors, result)
+        except Exception as e:  # the BLOCK stands
+            logger.error("[ZEF] could not remove the flagged sentences: %s", e)
+            remove = []
+        if remove:
+            return FilterResult(
+                verdict=FilterVerdict.WARN,
+                message=f"ZEF: flagged sentences removed ({', '.join(patterns) or 'regex filter'})",
+                matched_patterns=list(regex.matched_patterns) + patterns + [REMOVED_AFTER_BLOCK],
+                flagged_segments=segments,
+                remove=remove,
+            )
+    if verdict is FilterVerdict.PASS or not (flags or medium):
+        return regex
     remove = []
     if verdict is FilterVerdict.WARN:
         over = {k: detectors.thresholds[k][0 if k in flags else 1] for k in dict.fromkeys(flags + medium)}

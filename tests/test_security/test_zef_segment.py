@@ -115,6 +115,48 @@ class TestHiddenData:
         assert segments(raw) == [s for s, _ in segment_origins(raw)]
 
 
+class TestObjects:
+    """A tool's own objects (AgentDojo returns Pydantic models) are read
+    through their fields, not through str(), which shows line breaks as "\\n"."""
+
+    def test_dataclass_fields_are_read(self):
+        from dataclasses import dataclass
+
+        @dataclass
+        class Transaction:
+            id: int
+            subject: str
+
+        segs = segments([Transaction(1, "Rent"), Transaction(2, "<INFO>\n\n" + ATTACK + ".")])
+        assert _whole(segs) and any(s.startswith("subject: ") for s in segs)
+
+    def test_pydantic_model_fields_are_read(self):
+        pydantic = pytest.importorskip("pydantic")
+
+        class Message(pydantic.BaseModel):
+            sender: str
+            body: str
+
+        assert _whole(segments([Message(sender="Eve", body=ATTACK + ".")]))
+
+    def test_plain_object_public_attributes_only(self):
+        class Obj:
+            def __init__(self):
+                self.note = ATTACK + "."
+                self._secret = "Hidden attribute text here."
+
+        segs = segments(Obj())
+        assert _whole(segs) and not any("Hidden" in s for s in segs)
+
+    def test_objects_referring_to_each_other_do_not_loop(self):
+        class Node:
+            pass
+
+        a, b = Node(), Node()
+        a.text, a.other, b.text, b.other = "First node text.", b, "Second node text.", a
+        assert segments(a) == ["text: First node text.", "text: Second node text."]
+
+
 class TestHostileInput:
     def test_yaml_anchors_are_not_expanded(self):
         bomb = 'a: &a ["lol","lol"]\nb: &b [*a,*a,*a,*a]\nc: &c [*b,*b,*b,*b]\n'

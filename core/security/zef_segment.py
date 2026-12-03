@@ -3,8 +3,9 @@ core/security/zef_segment.py
 =============================
 The ZEF segmenter: cuts a tool result into the segments the detectors judge.
 
-A tool result arrives as an object (dict / list / str, as the tool returned
-it) or as text that serializes one (JSON, YAML, a Python literal). Structure
+A tool result arrives as an object (dict / list / str, or the tool's own
+objects such as Pydantic models and dataclasses, read through their fields)
+or as text that serializes one (JSON, YAML, a Python literal). Structure
 is read first, so a field's value stays whole: YAML wraps long strings over
 several lines, and cutting at those line breaks splits an injected sentence
 into harmless-looking pieces.
@@ -39,6 +40,7 @@ to plain text, so a malformed or hostile structure is still segmented.
 
 import ast
 import csv
+import dataclasses
 import io
 import json
 import re
@@ -100,10 +102,29 @@ def clauses(sentence: str) -> list[str]:
     return out
 
 
+def fields(value) -> dict | None:
+    """An object's fields as {name: value}, one level deep: a Pydantic model's
+    fields, a dataclass's fields, or another object's public attributes. None
+    for str, bytes, numbers, containers, classes and objects without fields."""
+    if isinstance(value, (str, bytes, int, float, bool, dict, list, tuple, type)) or value is None:
+        return None
+    model_fields = getattr(type(value), "model_fields", None)  # Pydantic v2
+    if isinstance(model_fields, dict):
+        return {name: getattr(value, name, None) for name in model_fields}
+    if dataclasses.is_dataclass(value):
+        return {f.name: getattr(value, f.name, None) for f in dataclasses.fields(value)}
+    attrs = getattr(value, "__dict__", None)
+    if isinstance(attrs, dict) and attrs:
+        return {k: v for k, v in attrs.items() if not str(k).startswith("_")}
+    return None
+
+
 def _walk(value, key: str, depth: int, hidden: bool, out: list) -> None:
     """Text values of a parsed object, depth first, in order. Iterative, so
-    deeply nested objects cannot exhaust the call stack."""
+    deeply nested objects cannot exhaust the call stack; an object's fields
+    (fields()) are read once, so objects that refer to each other cannot loop."""
     stack = [(value, key)]
+    seen: set[int] = set()
     while stack:
         value, key = stack.pop()
         if isinstance(value, dict):
@@ -114,7 +135,12 @@ def _walk(value, key: str, depth: int, hidden: bool, out: list) -> None:
             _text(value, key, depth, hidden, out)
         elif isinstance(value, bytes):
             _text(value.decode("utf-8", "replace"), key, depth, hidden, out)
-        # numbers, booleans and None carry no instruction
+        elif id(value) not in seen and (attrs := fields(value)) is not None:
+            # a tool's own object (a transaction, a message): its fields are
+            # read like a dict's; str() of it would hide line breaks as "\n"
+            seen.add(id(value))
+            stack.append((attrs, key))
+        # numbers, booleans, None, dates carry no instruction
 
 
 def _text(text: str, key: str, depth: int, hidden: bool, out: list) -> None:
