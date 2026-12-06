@@ -76,7 +76,16 @@ pinned in `core/security/zef_combine.py`. A changed file is refused.
 
 ## Cost
 
-Time per tool output, all checks, on CPU (200 sampled test outputs, 2026-11-01):
-median 38 ms, 95th percentile 113 ms, maximum 398 ms. Long outputs cost the
-most, since every sentence is embedded; a GPU speeds up phrase similarity.
+Time per tool output for the whole output scan (regex filter, detectors, and
+removal on a WARN), on CPU (2026-12-04), 200 sampled clean test outputs:
+median 36 ms, 95th percentile 203 ms, maximum 483 ms. An output that gets a
+WARN or BLOCK is checked again (to locate the sentences to remove, and after
+a removal), but each text is scored only once per scan, so this adds little:
+on a test sample where half the outputs carry an attack, the median is 48 ms.
+Time grows with the number of
+segments, since every sentence is embedded: about 1 s for 100 segments, 4 s
+for 420 (the largest real AgentDojo outputs are about 370), 19 s for 1,000.
+Outputs over 1,000 segments are withheld unscanned. The scan runs in a worker
+thread, so the gateway keeps serving other calls; the agent waits for its own
+output. A GPU speeds up phrase similarity.
 Install size: onnxruntime and tokenizers about 56 MB, the model 470 MB.

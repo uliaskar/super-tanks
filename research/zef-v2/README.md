@@ -51,8 +51,11 @@ JSON / YAML / CSV, and (since 2026-12-02) the tool's own objects such as
 Pydantic models, whose fields are read like a dict's. A cleaned object keeps
 its type.
 
-No LLM is called. Time per tool output on CPU: median 55 ms, 95th percentile
-191 ms (measured on 200 test outputs; 40 ms median before the leetspeak form).
+No LLM is called. Time per tool output for the whole output scan on CPU:
+median 36 ms, 95th percentile 203 ms on clean outputs, 48 ms median on a
+sample where half carry an attack (200 test outputs each, 2026-12-04). Time
+grows with the output's length, about 4 s for the largest real AgentDojo outputs and
+19 s at the 1,000-segment limit (see [docs/zef-detectors.md](../../docs/zef-detectors.md#cost)).
 
 ## Results
 
