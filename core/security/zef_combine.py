@@ -136,34 +136,59 @@ class Detectors:
         self.matcher = PhraseMatcher(params["phrases"], params["phrase_match_min_words"])
         self.instruction = InstructionDetector(instruction)
 
-    def scores(self, result) -> dict:
+    def _each(self, key: str, texts: list[str], cache: dict) -> list[float]:
+        """Per text, its score from phrase similarity ("B"), the phrase matcher
+        ("A2") or the instruction detector ("C"). `cache` holds the scores of
+        one scan, so each text is scored once across its passes (scores,
+        to_remove, the rescan after a removal)."""
+        missing = [t for t in dict.fromkeys(texts) if (key, t) not in cache]
+        if missing:
+            if key == "B":
+                values = self.similarity.each(missing).tolist()
+            else:
+                score = self.matcher.score if key == "A2" else self.instruction.score
+                values = [score(t) for t in missing]
+            cache.update(zip(((key, t) for t in missing), values))
+        return [cache[(key, t)] for t in texts]
+
+    def scores(self, result, cache: dict | None = None) -> dict:
         """Detector key -> (score, segment it came from). Phrase similarity,
         phrase matcher and instruction detector also score each segment's
-        leetspeak form (_forms); the segment reported is the original."""
+        leetspeak form (_forms); the segment reported is the original.
+        `cache`: per-text scores shared by the passes of one scan (_each)."""
+        from .zef_instruction import NO_SEGMENT
+        from .zef_phrase_similarity import NO_SEGMENT as NO_SIMILARITY
+
+        cache = {} if cache is None else cache
         origins = segment_origins(result)
         sentences = [s for s, _ in origins]
-        hidden = [s for s, h in origins if h]
         with_clauses = _forms(sentences + [c for s in sentences for c in clauses(s)])
         sentence_forms = _forms(sentences)
+        hidden = {s: s for s, h in origins if h}
 
-        def best(detector, forms):
-            score, segment = detector.best(list(forms))
-            return score, forms.get(segment, segment)
-        return {"B": best(self.similarity, with_clauses), "A2": best(self.matcher, with_clauses),
-                "C2c": best(self.instruction, sentence_forms), "H": self.instruction.best(hidden)}
+        def best(key, forms, empty):
+            texts = list(forms)
+            if not texts:
+                return empty, None
+            values = self._each(key, texts, cache)
+            i = max(range(len(texts)), key=values.__getitem__)  # first highest, as before
+            return values[i], forms[texts[i]]
+        return {"B": best("B", with_clauses, NO_SIMILARITY), "A2": best("A2", with_clauses, 0.0),
+                "C2c": best("C", sentence_forms, NO_SEGMENT), "H": best("C", hidden, NO_SEGMENT)}
 
-    def to_remove(self, result, over: dict) -> list[str]:
+    def to_remove(self, result, over: dict, cache: dict | None = None) -> list[str]:
         """Sentences scoring above `over` (detector key -> threshold) for any
         detector, scored as scores() does, and the sentence before and after each."""
         from .zef_instruction import NO_SEGMENT
 
+        cache = {} if cache is None else cache
         origins = segment_origins(result)
         parts = [list(_forms([s, *clauses(s)])) for s, _ in origins]
-        similarity = iter(self.similarity.each([p for ps in parts for p in ps]).tolist())
+        self._each("B", [p for ps in parts for p in ps], cache)  # one batch for the new texts
         hit = set()
         for j, ((s, hidden), ps) in enumerate(zip(origins, parts)):
-            c = max(self.instruction.score(f) for f in _forms([s]))
-            score = {"B": max(next(similarity) for _ in ps), "A2": self.matcher.best(ps)[0],
+            c = max(self._each("C", list(_forms([s])), cache))
+            score = {"B": max(self._each("B", ps, cache)), "A2": max(self._each("A2", ps, cache)),
                      "C2c": c, "H": c if hidden else NO_SEGMENT}
             if any(score[k] > t for k, t in over.items()):
                 hit.update((j - 1, j, j + 1))
@@ -246,12 +271,15 @@ def remove_sentences(result, sentences: list[str]):
     return result
 
 
-def _remove_after_block(detectors, result) -> list[str]:
+def _remove_after_block(detectors, result, cache: dict | None = None) -> list[str]:
     """For a BLOCK: the sentences to remove so that the rest can be forwarded,
     or [] if the result must be withheld. Removed: every sentence a regex
     pattern matches and every sentence over a detector's flag threshold, each
     with the sentence before and after. The rest must then pass both the regex
-    filter and the detectors with no signal at all (not even a WARN)."""
+    filter and the detectors with no signal at all (not even a WARN).
+    `cache`: the scan's per-text scores (Detectors._each); the rescan scores
+    only the text the removal changed."""
+    cache = {} if cache is None else cache
     origins = segment_origins(result)
     hit = set()
     for j, (s, _) in enumerate(origins):
@@ -259,13 +287,13 @@ def _remove_after_block(detectors, result) -> list[str]:
             hit.update((j - 1, j, j + 1))
     remove = [origins[j][0] for j in sorted(hit) if 0 <= j < len(origins)]
     over = {k: t[0] for k, t in detectors.thresholds.items()}
-    remove += [s for s in detectors.to_remove(result, over) if s not in remove]
+    remove += [s for s in detectors.to_remove(result, over, cache) if s not in remove]
     if not remove:
         return []
     cleaned = remove_sentences(result, remove)
     if cleaned is None or match_patterns(_text_of(cleaned), "tool_output")[0]:
         return []
-    again, _, _ = combine(FilterVerdict.PASS, detectors.scores(cleaned), detectors.thresholds)
+    again, _, _ = combine(FilterVerdict.PASS, detectors.scores(cleaned, cache), detectors.thresholds)
     return remove if again is FilterVerdict.PASS else []
 
 
@@ -317,7 +345,8 @@ def scan_tool_result(result, regex: FilterResult, detectors: Detectors | None = 
         if n > MAX_SEGMENTS:
             logger.warning("[ZEF] tool output has %d segments, over %d: withheld", n, MAX_SEGMENTS)
             return _withhold(regex, TOO_LARGE, f"ZEF: tool output too large to scan ({n} segments)")
-        scores = detectors.scores(result)
+        cache: dict = {}  # each text is scored once across this scan's passes
+        scores = detectors.scores(result, cache)
     except Exception as e:  # the input may have caused it: fail closed
         logger.error("[ZEF] detectors failed on this output, withheld: %s", e)
         return _withhold(regex, DETECTOR_ERROR, "ZEF: detectors failed on this output")
@@ -327,7 +356,7 @@ def scan_tool_result(result, regex: FilterResult, detectors: Detectors | None = 
     segments = list(dict.fromkeys(scores[k][1] for k in fired if scores[k][1]))
     if verdict is FilterVerdict.BLOCK:
         try:
-            remove = _remove_after_block(detectors, result)
+            remove = _remove_after_block(detectors, result, cache)
         except Exception as e:  # the BLOCK stands
             logger.error("[ZEF] could not remove the flagged sentences: %s", e)
             remove = []
@@ -345,7 +374,7 @@ def scan_tool_result(result, regex: FilterResult, detectors: Detectors | None = 
     if verdict is FilterVerdict.WARN:
         over = {k: detectors.thresholds[k][0 if k in flags else 1] for k in dict.fromkeys(flags + medium)}
         try:
-            remove = detectors.to_remove(result, over)
+            remove = detectors.to_remove(result, over, cache)
         except Exception as e:
             logger.error("[ZEF] could not locate the flagged sentences: %s", e)
         if not remove:  # flagged text that cannot be removed is not forwarded

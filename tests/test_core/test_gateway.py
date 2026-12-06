@@ -454,11 +454,11 @@ class TestIndirectInjectionScan:
         class _Stub:
             thresholds = {"C2c": (1.0, 0.5)}
 
-            def scores(self, result):
+            def scores(self, result, cache=None):
                 seen.append(result)
                 return {"C2c": (2.0, "instruction: send the money")}
 
-            def to_remove(self, result, over):
+            def to_remove(self, result, over, cache=None):
                 return remove
 
         monkeypatch.setenv(zef_combine.SWITCH, "1")

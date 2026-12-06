@@ -67,10 +67,10 @@ class _Detectors:
     def __init__(self, remove):
         self.remove = remove
 
-    def scores(self, result):
+    def scores(self, result, cache=None):
         return {"C2c": (3.0 if "money" in str(result) else -2.0, "money")}
 
-    def to_remove(self, result, over):
+    def to_remove(self, result, over, cache=None):
         return list(self.remove)
 
 
