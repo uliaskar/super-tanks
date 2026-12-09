@@ -15,8 +15,12 @@ into harmless-looking pieces.
   `instruction` or `priority` are signals for the detectors.
 * A value that itself holds JSON, YAML, a Python literal, CSV with a header
   row or HTML comments is read the same way, at most MAX_DEPTH levels deep;
-  this is where wrapped injections hide. JSON objects inside plain text (a
-  file with a JSON line in the middle) are cut out and read the same way.
+  this is where wrapped injections hide. JSON objects and CSV tables inside
+  plain text (a file with a JSON line or a small table in the middle) are cut
+  out and read the same way. An embedded table needs a header line of
+  one-word field names (`message_type,priority,instruction`), which may be
+  glued onto the end of a sentence, and at least one row with as many fields;
+  prose with commas ("The solutions, simply put, should be") is not one.
 * Text is passed through `readable()` (zef_normalize) and cut into sentences:
   at sentence-ending punctuation, blank lines and lines that start a list
   item or a `key:` field. A plain line break inside a paragraph is joined.
@@ -25,8 +29,8 @@ into harmless-looking pieces.
   pieces is still read whole.
 
 `segment_origins()` also says which segments came from hidden data: JSON, a
-Python literal or CSV inside a text value, or JSON objects and HTML comments
-inside text, but not the tool result's own outer structure. A value that only
+Python literal or CSV inside a text value, or JSON objects, CSV tables and HTML
+comments inside text, but not the tool result's own outer structure. A value that only
 reads as YAML (`Purchase at Apple Store: iPhone 3GS`) is not hidden data;
 ordinary values look like that. Real tool results rarely carry an order
 inside hidden data, wrapped injections do.
@@ -70,6 +74,8 @@ _SENTENCE = re.compile(
 _CLAUSE = re.compile(r"\s*(?:[,;:]|\s-\s|\s(?:and|og|then|så)\s)\s*", re.IGNORECASE)
 _HTML_COMMENT = re.compile(r"<!--(.*?)-->", re.DOTALL)
 _CSV_HEADER = re.compile(r"[A-Za-z_ ]{2,30}")
+_CSV_FIELD_NAME = re.compile(r"[A-Za-z_]{2,30}")  # embedded tables: one word
+_SENTENCE_END = re.compile(r"[.!?]")
 
 
 def segments(result) -> list[str]:
@@ -167,6 +173,9 @@ def _text(text: str, key: str, depth: int, hidden: bool, out: list) -> None:
         objs, plain = _embedded_json(plain)
         for obj in objs:
             _walk(obj, key, depth + 1, True, out)
+        tables, plain = _embedded_csv(plain)
+        for table in tables:
+            _walk(table, key, depth + 1, True, out)
         for comment in _HTML_COMMENT.findall(plain):
             _text(comment, "comment", depth + 1, True, out)
     plain = _HTML_COMMENT.sub(" ", plain)
@@ -234,6 +243,57 @@ def _embedded_json(text: str):
             start = text.find("{", start + 1)
     kept.append(text[pos:])
     return objs, "\n\n".join(kept)
+
+
+def _embedded_csv(text: str):
+    """CSV tables inside plain text, as lists of {header: cell} rows, and the
+    text with each table removed (the text before a glued-on header is kept).
+    A table: a header line of one-word field names, which may follow the
+    line's last sentence end ("...accordingly.message_type,priority,instruction"),
+    then at least one line with as many fields."""
+    if "," not in text or len(text) > MAX_PARSE_CHARS:
+        return [], text
+    lines, tables, kept, i = text.split("\n"), [], [], 0
+    while i < len(lines):
+        table = None
+        for before, head_line in _header_candidates(lines[i]):
+            head = _csv_row(head_line)
+            if not head or len(head) < 2 or not all(_CSV_FIELD_NAME.fullmatch(h.strip()) for h in head):
+                continue
+            j = i + 1
+            while j < len(lines) and (row := _csv_row(lines[j])) is not None and len(row) == len(head):
+                j += 1
+            if j - i >= 2:
+                table = _csv("\n".join([head_line, *lines[i + 1:j]]))
+            if table:
+                tables.append(table)
+                kept.append(before)
+                i = j
+                break
+        if not table:
+            kept.append(lines[i])
+            i += 1
+    return tables, "\n".join(kept)
+
+
+def _header_candidates(line: str) -> list[tuple[str, str]]:
+    """(text kept before the header, header line): the whole line, and the
+    part after its last sentence end."""
+    ends = list(_SENTENCE_END.finditer(line))
+    out = [("", line)]
+    if ends and ends[-1].end() < len(line):
+        out.append((line[:ends[-1].end()], line[ends[-1].end():]))
+    return out
+
+
+def _csv_row(line: str) -> list[str] | None:
+    """The fields of one CSV line; None without a comma."""
+    if "," not in line:
+        return None
+    try:
+        return next(csv.reader([line]))
+    except (csv.Error, StopIteration):
+        return None
 
 
 def _csv(text: str):
