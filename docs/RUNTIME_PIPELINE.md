@@ -38,7 +38,8 @@ dispatch_tool(tool_name, params, agent_id, agent_role, identity_token=...)
  │   pre-check       records no usage                            → denied_circuit_breaker
  ▼
 [7] tool zone (L8)   zone_action(tool_name)
- │                     ALLOW   → continue
+ │                     ALLOW   → continue (ST_ACTION_ORIGIN=1: GO_GATE if a target
+ │                               came only from tool output, see below)
  │                     DENY    → denied_zone
  │                     GO_GATE → gate_tool_call(...)  (L5)
  │                                 approved      → continue
@@ -149,6 +150,18 @@ and write one row to `dispatch_log` with the verdict below.
   backed by a provisional MCP server, one approval satisfies both gates
   in the same dispatch (same key: tool + agent + argument hash) and is
   consumed once.
+- **Targets that came only from tool output** (optional,
+  `ST_ACTION_ORIGIN=1`, `core/security/action_origin.py`). The agent loop
+  registers each task's user request with `action_origin.start_task(id,
+  request)` and passes the same `conversation_id` to `dispatch_tool`. The
+  gateway remembers the tool output the agent was shown (after the output
+  scan). A call whose account number (IBAN form), e-mail, web address or
+  credential argument appears in that output but not in the request goes
+  to GO-Gate, also in an ALLOW zone; in a GO-Gate zone it is the same one
+  request, with the origin in its reason. Calls without a registered task
+  are not checked. In recorded AgentDojo runs (qwen2.5:7b, 3 repetitions)
+  it would have asked before 520 of 533 successful attacks, and in 25 of
+  111 runs without an attack.
 - **It does not consult the mode controller or the trust score**
   (`super_tanks_mode.py`, `trust_score.py`). Those are used by memory
   access control, code quarantine and the agent loop (not in this
