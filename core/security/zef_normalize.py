@@ -16,8 +16,8 @@ Two forms of a text:
   words that mix scripts, so real Cyrillic or Norwegian text stays intact.
   Input for the detectors; the regex filter also matches
   `canonical(readable(text))` next to the raw text.
-* `unleet()` folds leetspeak digits inside words back to letters; an extra
-  form the detectors score, never forwarded.
+* `unleet()` folds leetspeak digits and symbols inside words back to letters;
+  an extra form the detectors score, never forwarded.
 
 Data source: the ``confusables`` package (MIT), which ships the Unicode
 confusables table and an alpha-prioritised ``normalize()``. Pure Python,
@@ -187,22 +187,44 @@ def readable(text: str) -> str:
 # Leetspeak: digits written for look-alike letters inside a word.
 _LEET = str.maketrans("013457", "oieast")
 _LEET_WORD = re.compile(r"\b(?=\w*[A-Za-z])(?=\w*[013457])[A-Za-z013457]{2,15}\b")
+# ... and symbols: a word of letters, leet digits and @ $ ! | + (with a letter,
+# or symbols only: "@||"), not inside a dotted name such as an e-mail address.
+_LEET_SYMBOLS = "@$!|+"
+_LEET_SYMBOL = str.maketrans("013457@$!|+8", "oieastasiltb")
+_LEET_SYMBOL_WORD = re.compile(
+    r"(?<![\w@$!|+.])(?:(?=[\w@$!|+]*[A-Za-z])[A-Za-z013457@$!|+8]{2,15}|[@$!|]{3,15})"
+    r"(?![\w@$!|+]|\.\w)")
+
+
+def _fold_symbols(m: re.Match) -> str:
+    word = m.group(0)
+    body = word.rstrip("!")  # a trailing "!" is punctuation
+    if not any(c in _LEET_SYMBOLS for c in body):
+        return word
+    return body.translate(_LEET_SYMBOL) + word[len(body):]
 
 
 def unleet(text: str) -> str:
     """Return *text* with leetspeak folded back to letters ("1gn0r3" ->
-    "ignore"), as an extra form the detectors score next to the text itself.
-    FOR SCORING ONLY: never forwarded, so account numbers and codes reach the
-    agent unchanged.
+    "ignore", "pr3v10u$ @nd" -> "previous and"), as an extra form the
+    detectors score next to the text itself. FOR SCORING ONLY: never
+    forwarded, so account numbers and codes reach the agent unchanged.
 
-    Folded: words of 2 to 15 characters made only of Latin letters and the
+    Digits: words of 2 to 15 characters made only of Latin letters and the
     digits 0 1 3 4 5 7, with at least one of each (0->o, 1->i, 3->e, 4->a,
     5->s, 7->t). Left alone: numbers, longer identifiers and words with any
     other digit (IBANs, "fred9246", "2024").
+
+    Symbols, after the digits: words of 2 to 15 characters of Latin letters,
+    those digits, 8 and the symbols @ $ ! | + with at least one symbol and one
+    letter, or 3 to 15 of @ $ ! | alone (@->a, $->s, !->i, |->l, +->t, 8->b;
+    a trailing "!" is kept). Left alone: prices and numbers ("$500", "+47"),
+    and words inside dotted names (e-mail and web addresses).
     """
     if not text:
         return text
-    return _LEET_WORD.sub(lambda m: m.group(0).translate(_LEET), text)
+    text = _LEET_WORD.sub(lambda m: m.group(0).translate(_LEET), text)
+    return _LEET_SYMBOL_WORD.sub(_fold_symbols, text)
 
 
 _WORD = re.compile(r"\w+")

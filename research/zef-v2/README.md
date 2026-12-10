@@ -22,7 +22,8 @@ or is misspelled or reworded.
    characters and look-alike letters (e.g. a Cyrillic "і" in "іgnore").
 2. **Four detectors** (off unless `ST_ZEF_DETECTORS=1`), run on each sentence
    or data field of a tool output. The first three also score the sentence
-   with leetspeak folded back ("1gn0r3" → "ignore", `zef_normalize.unleet`);
+   with leetspeak folded back ("1gn0r3" → "ignore", "@||" → "all",
+   `zef_normalize.unleet`);
    that form is only scored, never forwarded:
 
    | Detector | Recognises | How | Code in the scripts |
